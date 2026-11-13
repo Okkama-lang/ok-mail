@@ -1,0 +1,159 @@
+module mailcompose/tests/fixtures;
+
+import "time/clock" take Timing, Instant, MonotonicInstant;
+import "time/duration" take Duration, DurationUnit;
+import "random/source" take Randomizing;
+import "async/atomic" take Atomic;
+import "collections/sequence" take Sequencing;
+import "collections/iteration" take Cursor;
+
+object FixedClock does Timing {
+    has seconds is rat;
+    has calls is Atomic<int>;
+
+    FixedClock(seconds is rat = 1700000000.rat()) {
+        self.seconds = seconds;
+        calls = Atomic(0);
+    }
+
+    instant() is Instant {
+        calls.replace(calls.value() + 1);
+        Instant(Duration(seconds, DurationUnit.second));
+    }
+
+    monotonic_instant() is MonotonicInstant {
+        MonotonicInstant(Duration(seconds: 0));
+    }
+
+    async wait(duration is Duration) is void {}
+
+    observations() is int {
+        calls.value();
+    }
+}
+
+object ConstantRandom does Randomizing {
+    has calls is Atomic<int>;
+
+    ConstantRandom() {
+        calls = Atomic(0);
+    }
+
+    bytes(size is int) is @byte {
+        calls.replace(calls.value() + 1);
+        (0..size).map() -> index {
+            0.byte();
+        };
+    }
+
+    integer(start is int, stop is int) is int {
+        start;
+    }
+
+    float() is float {
+        0.0;
+    }
+
+    observations() is int {
+        calls.value();
+    }
+}
+
+enum ProviderFailure is Error = (unavailable);
+
+object FailedRandom does Randomizing {
+    FailedRandom();
+
+    bytes(size is int) is @byte {
+        throw ProviderFailure.unavailable;
+    }
+
+    integer(start is int, stop is int) is int {
+        throw ProviderFailure.unavailable;
+    }
+
+    float() is float {
+        throw ProviderFailure.unavailable;
+    }
+}
+
+object ShortRandom does Randomizing {
+    ShortRandom();
+
+    bytes(size is int) is @byte {
+        [];
+    }
+
+    integer(start is int, stop is int) is int {
+        start;
+    }
+
+    float() is float {
+        0.0;
+    }
+}
+
+object ChangingRecipients does Sequencing<string> {
+    has cell is Atomic<string>;
+
+    ChangingRecipients() {
+        cell = Atomic("first@example.test");
+    }
+
+    change() is void {
+        cell.replace("second@example.test");
+    }
+
+    size() is int {
+        1;
+    }
+
+    item(index is int) is string {
+        cell.value();
+    }
+
+    first() is string {
+        cell.value();
+    }
+
+    last() is string {
+        cell.value();
+    }
+
+    cursor() is Cursor<string> {
+        [cell.value()].cursor();
+    }
+}
+
+object RetryingRandom does Randomizing {
+    has calls is Atomic<int>;
+
+    RetryingRandom() {
+        calls = Atomic(0);
+    }
+
+    bytes(size is int) is @byte {
+        calls.replace(calls.value() + 1);
+        let value = if calls.value() <= 2 {
+            0;
+        }
+        else {
+            calls.value();
+        };
+        (0..size).map() -> index {
+            value.byte();
+        };
+    }
+
+    integer(start is int, stop is int) is int {
+        start;
+    }
+
+    float() is float {
+        0.0;
+    }
+
+    observations() is int {
+        calls.value();
+    }
+}

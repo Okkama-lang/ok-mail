@@ -1,0 +1,141 @@
+module mailcompose/tests/invalid_input;
+
+import "../src/compose" take MailDraft, MailAttachment, InvalidMailDraft;
+import "fixtures" take FixedClock, ConstantRandom, FailedRandom, ShortRandom, ProviderFailure;
+import "message/header" take MessageHeaders, MessageHeader, MessageHeaderName, InvalidMessageHeader;
+import "mime/media_type" take InvalidMediaType;
+import "encoding/utf" take Utf8Decoded;
+import "random/source" take PcgRandom;
+
+test "address and subject injection is rejected" {
+    for [
+        "a@example.test\r\nBcc: victim@example.test",
+        "a@example.test\nX: y",
+        "a@example.test" + Utf8Decoded([0.byte()]).string(),
+        "a..b@example.test",
+        "a@-example.test",
+        "a@example..test",
+        "a@example.test,b@example.test",
+        "no-at",
+        "é@example.test",
+        "Name <a@example.test> junk"
+    ] -> value {
+        test.throws(InvalidMailDraft) {
+            MailDraft(from: value, to: ["b@example.test"], subject: "", text: "").message();
+        };
+        test.throws(InvalidMailDraft) {
+            MailDraft(from: "a@example.test", to: [value], subject: "", text: "").message();
+        };
+    }
+    for ["x\r\nBcc: z", "x\n", Utf8Decoded([0.byte()]).string()] -> value {
+        test.throws(InvalidMailDraft) {
+            MailDraft(from: "a@example.test", to: ["b@example.test"], subject: value, text: "").message();
+        };
+        test.throws(InvalidMailDraft) {
+            MailAttachment(name: value, media: "application/octet-stream", bytes: []).part();
+        };
+    }
+}
+
+test "extra headers cannot override origin MIME or hidden recipients" {
+    for [
+        "fRoM",
+        "TO",
+        "Subject",
+        "Date",
+        "Message-ID",
+        "MIME-Version",
+        "Content-Type",
+        "Content-Foo",
+        "bCC",
+        "Cc",
+        "Resent-Bcc",
+        "Resent-To"
+    ] -> name {
+        let headers = MessageHeaders(MessageHeader(name: MessageHeaderName(name), value: "x"));
+        test.throws(InvalidMailDraft) {
+            MailDraft(
+                from: "a@example.test",
+                to: ["b@example.test"],
+                subject: "",
+                text: "",
+                headers: headers
+            ).message();
+        };
+    }
+    for ["Reply-To", "Sender", "In-Reply-To", "References"] -> name {
+        let headers = MessageHeaders(
+            MessageHeader(name: MessageHeaderName(name), value: "a@example.test"),
+            MessageHeader(name: MessageHeaderName(name), value: "b@example.test")
+        );
+        test.throws(InvalidMailDraft) {
+            MailDraft(
+                from: "a@example.test",
+                to: ["b@example.test"],
+                subject: "",
+                text: "",
+                headers: headers
+            ).message();
+        };
+    }
+    test.throws(InvalidMessageHeader) {
+        MessageHeader(name: MessageHeaderName("X-Trace"), value: "a\r\nBcc: b");
+    };
+}
+
+test "attachment validation rejects malformed metadata" {
+    test.throws(InvalidMailDraft) {
+        MailAttachment(name: "", media: "text/plain", bytes: []).part();
+    };
+    test.throws(InvalidMediaType) {
+        MailAttachment(name: "x", media: "not a media type", bytes: []).part();
+    };
+    test.throws(InvalidMailDraft) {
+        MailAttachment(name: "x", media: "multipart/mixed", bytes: []).part();
+    };
+    test.throws(InvalidMailDraft) {
+        MailAttachment(name: "x", media: "message/rfc822", bytes: []).part();
+    };
+}
+
+test "nested repeated boundary exhausts a bounded number of attempts" {
+    let random = ConstantRandom();
+    let clock = FixedClock();
+    test.throws(InvalidMailDraft) {
+        MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test"],
+            subject: "",
+            text: "t",
+            html: "h",
+            attachments: [MailAttachment(name: "x", media: "application/octet-stream", bytes: [])],
+            random: random,
+            clock: clock
+        ).message();
+    };
+    test.is(random.observations(), 33);
+    test.is(clock.observations(), 0);
+}
+
+test "provider failures remain typed and short random responses are rejected" {
+    test.throws(ProviderFailure) {
+        MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test"],
+            subject: "",
+            text: "",
+            random: FailedRandom(),
+            clock: FixedClock()
+        ).message();
+    };
+    test.throws(InvalidMailDraft) {
+        MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test"],
+            subject: "",
+            text: "",
+            random: ShortRandom(),
+            clock: FixedClock()
+        ).message();
+    };
+}

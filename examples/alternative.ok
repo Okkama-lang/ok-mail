@@ -1,0 +1,25 @@
+module mailcompose/examples/alternative;
+
+import "../src/compose" take MailDraft;
+import "../tests/fixtures" take FixedClock, ConstantRandom;
+import "mime/part" take ParsedMime, MimeContent;
+import "encoding/utf" take Utf8Decoded;
+import "io/stdout" take Stdout;
+
+main() is int {
+    let message = MailDraft(
+        from: "ada@example.test",
+        to: ["grace@example.test"],
+        subject: "Hello",
+        text: "Hello",
+        html: "<p>Hello</p>",
+        clock: FixedClock(),
+        random: ConstantRandom()
+    ).message();
+    let root = ParsedMime(message.bytes()).node();
+    Stdout().writeln(MimeContent(root.part()).type()::Type::subtype);
+    for root.children() -> child {
+        Stdout().writeln(Utf8Decoded(child.part().body().bytes()).string());
+    }
+    0;
+}

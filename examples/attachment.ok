@@ -1,0 +1,30 @@
+module mailcompose/examples/attachment;
+
+import "../src/compose" take MailDraft, MailAttachment;
+import "../tests/fixtures" take FixedClock;
+import "random/source" take PcgRandom;
+import "mime/part" take ParsedMime, MimeContent;
+import "encoding/utf" take Utf8Encoded, Utf8Decoded;
+import "io/stdout" take Stdout;
+
+main() is int {
+    let attachment = MailAttachment(
+        name: "report.txt",
+        media: "text/plain; charset=utf-8",
+        bytes: Utf8Encoded("Report data").bytes()
+    );
+    let message = MailDraft(
+        from: "ada@example.test",
+        to: ["grace@example.test"],
+        subject: "Report",
+        text: "Attached",
+        html: "<p>Attached</p>",
+        attachments: [attachment],
+        clock: FixedClock(),
+        random: PcgRandom(7)
+    ).message();
+    let file = ParsedMime(message.bytes()).node().children()[1].part();
+    Stdout().writeln(MimeContent(file).disposition().parameters().first("filename"));
+    Stdout().writeln(Utf8Decoded(file.body().bytes()).string());
+    0;
+}

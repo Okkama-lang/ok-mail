@@ -1,0 +1,230 @@
+module mailcompose/tests/roundtrip;
+
+import "../src/compose" take MailDraft, MailAttachment;
+import "fixtures" take FixedClock, ConstantRandom, ChangingRecipients, RetryingRandom;
+import "mail/message" take ParsedMail;
+import "mime/part" take ParsedMime, MimeContent;
+import "message/header" take MessageHeaders, MessageHeader, MessageHeaderName;
+import "encoding/utf" take Utf8Encoded, Utf8Decoded;
+import "random/source" take PcgRandom;
+
+test "plain text preserves UTF-8 and exact newline bytes" {
+    for ["", "Hello", "Привет\nworld\r\nend\r"] -> text {
+        let message = MailDraft(
+            from: "Ada <ada@example.test>",
+            to: ["grace@example.test"],
+            subject: "Привет",
+            text: text,
+            clock: FixedClock(),
+            random: PcgRandom(7)
+        ).message();
+        let back = ParsedMail(message.bytes()).message();
+        test.is(back.body().bytes(), Utf8Encoded(text).bytes());
+        test.is(back.headers().first("Subject").slice(0, 8), "=?UTF-8?");
+        test.is(back.headers().first("Content-Type"), "text/plain; charset=utf-8");
+        test.is(ParsedMime(message.bytes()).node().children().size(), 0);
+        test.ok(!message.string().contains("\r"));
+    }
+}
+
+test "plain wire has independent golden headers and base64 body" {
+    let message = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "Hi",
+        text: "Hello",
+        clock: FixedClock(),
+        random: ConstantRandom()
+    ).message();
+    let expected = "From: a@example.test\r\nTo: b@example.test\r\nSubject: Hi\r\nDate: Tue, 14 Nov 2023 22:13:20 +0000\r\nMessage-ID: <00000000000000000000000000000000@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=";
+    test.is(Utf8Decoded(message.bytes()).string(), expected);
+}
+
+test "alternative contains exactly plain then HTML" {
+    let message = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "x",
+        text: "plain",
+        html: "<p>HTML</p>",
+        clock: FixedClock(),
+        random: PcgRandom(1)
+    ).message();
+    let root = ParsedMime(message.bytes()).node();
+    test.is(MimeContent(root.part()).type()::Type::subtype, "alternative");
+    test.is(root.children().size(), 2);
+    test.is(MimeContent(root.children()[0].part()).type()::Type::subtype, "plain");
+    test.is(MimeContent(root.children()[1].part()).type()::Type::subtype, "html");
+    test.is(root.children()[0].part().body().bytes(), Utf8Encoded("plain").bytes());
+    test.is(root.children()[1].part().body().bytes(), Utf8Encoded("<p>HTML</p>").bytes());
+}
+
+test "mixed alternative round trips all bytes and Unicode filenames" {
+    let data is @byte = (0..256).map() -> index {
+        index.byte();
+    };
+    let files = [
+        MailAttachment(name: "отчёт \"1\".bin", media: "application/octet-stream", bytes: data),
+        MailAttachment(name: "отчёт \"1\".bin", media: "application/octet-stream", bytes: [])
+    ];
+    for ["", "<p>Привет</p>"] -> html {
+        let message = MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test", "c@example.test"],
+            subject: "report",
+            text: "Привет",
+            html: html,
+            attachments: files,
+            clock: FixedClock(),
+            random: PcgRandom(2)
+        ).message();
+        let root = ParsedMime(ParsedMail(message.bytes()).message().bytes()).node();
+        test.is(MimeContent(root.part()).type()::Type::subtype, "mixed");
+        test.is(root.children().size(), 3);
+        test.is(root.children()[0].children().size(), if html == "" {
+            0;
+        }
+        else {
+            2;
+        });
+        test.is(root.children()[1].part().body().bytes(), data);
+        test.is(root.children()[2].part().body().bytes().size(), 0);
+        test.is(
+            MimeContent(root.children()[1].part()).disposition().parameters().first("filename"),
+            "отчёт \"1\".bin"
+        );
+        test.ok(!root.children()[0].part().headers().membership("MIME-Version"));
+        test.is(root.part().headers().first("To"), "b@example.test, c@example.test");
+        if html != "" {
+            test.ok(
+                MimeContent(root.part()).type().parameters().first("boundary") != MimeContent(
+                    root.children()[0].part()
+                ).type().parameters().first("boundary")
+            );
+        }
+    }
+}
+
+test "headers retain order and repeatable fields" {
+    let fields = MessageHeaders(
+        MessageHeader(name: MessageHeaderName("X-Trace"), value: "first"),
+        MessageHeader(name: MessageHeaderName("Reply-To"), value: "reply@example.test"),
+        MessageHeader(name: MessageHeaderName("X-Trace"), value: "second")
+    );
+    let message = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "x",
+        text: "",
+        headers: fields,
+        clock: FixedClock(),
+        random: PcgRandom(1)
+    ).message();
+    let back = ParsedMail(message.bytes()).message();
+    test.is(back.headers().values("X-Trace").item(0), "first");
+    test.is(back.headers().values("X-Trace").item(1), "second");
+    test.is(back.headers().first("Reply-To"), "reply@example.test");
+}
+
+test "draft is lazy and successful composition is cached" {
+    let clock = FixedClock();
+    let random = ConstantRandom();
+    let draft = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "x",
+        text: "hello",
+        clock: clock,
+        random: random
+    );
+    test.is(clock.observations(), 0);
+    test.is(random.observations(), 0);
+    let wire = draft.message().bytes();
+    test.is(draft.message().bytes(), wire);
+    test.is(clock.observations(), 1);
+    test.is(random.observations(), 1);
+}
+
+test "fractional dates floor on both sides of the epoch" {
+    let late = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "",
+        text: "",
+        clock: FixedClock(seconds: 170000000075 / 100),
+        random: PcgRandom(1)
+    ).message();
+    test.is(late.headers().first("Date"), "Tue, 14 Nov 2023 22:13:20 +0000");
+    let early = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "",
+        text: "",
+        clock: FixedClock(seconds: -1 / 4),
+        random: PcgRandom(1)
+    ).message();
+    test.is(early.headers().first("Date"), "Wed, 31 Dec 1969 23:59:59 +0000");
+}
+
+test "recipient sequence is captured at first composition" {
+    let to = ChangingRecipients();
+    let draft = MailDraft(
+        from: "a@example.test",
+        to: to,
+        subject: "",
+        text: "",
+        clock: FixedClock(),
+        random: ConstantRandom()
+    );
+    let first = draft.message().bytes();
+    to.change();
+    test.is(draft.message().bytes(), first);
+    test.is(draft.message().headers().first("To"), "first@example.test");
+    test.is(
+        MailDraft(
+            from: "a@example.test",
+            to: to,
+            subject: "",
+            text: "",
+            clock: FixedClock(),
+            random: ConstantRandom()
+        ).message().headers().first("To"),
+        "second@example.test"
+    );
+}
+
+test "boundary collision retries and then succeeds" {
+    let random = RetryingRandom();
+    let message = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "",
+        text: "t",
+        html: "h",
+        attachments: [MailAttachment(name: "x", media: "application/octet-stream", bytes: [])],
+        clock: FixedClock(),
+        random: random
+    ).message();
+    test.is(random.observations(), 4);
+    test.is(ParsedMime(message.bytes()).node().children().size(), 2);
+}
+
+test "default system clock and secure random produce valid mail" {
+    let first = MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "", text: "").message();
+    let second = MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "", text: "").message();
+    test.ok(first.headers().first("Date").ends_with(" +0000"));
+    test.ok(first.headers().first("Message-ID") != second.headers().first("Message-ID"));
+    test.is(ParsedMail(first.bytes()).message().body().bytes().size(), 0);
+}
+
+test "ASCII filenames quote and escape without becoming paths" {
+    for ["a b.txt", "a\"b.txt", "../report.txt"] -> name {
+        let part = MailAttachment(name: name, media: "application/octet-stream", bytes: [42.byte()]).part();
+        test.is(
+            MimeContent(ParsedMime(part.bytes()).part()).disposition().parameters().first(
+                "filename"
+            ),
+            name
+        );
+    }
+}

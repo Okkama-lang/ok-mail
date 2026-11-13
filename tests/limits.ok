@@ -1,0 +1,138 @@
+module mailcompose/tests/limits;
+
+import "../src/compose" take MailDraft, MailAttachment;
+import "fixtures" take FixedClock, ConstantRandom;
+import "mime/part" take MimeLimits, MimeLimitFailure;
+
+test "wire byte bound accepts exact output and rejects one less" {
+    let draft = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "x",
+        text: "hello",
+        clock: FixedClock(),
+        random: ConstantRandom()
+    );
+    let size = draft.message().bytes().size();
+    let exact = MimeLimits(
+        header_bytes: 65536,
+        line_bytes: 998,
+        parts: 1,
+        depth: 0,
+        body_bytes: size
+    );
+    test.is(
+        MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test"],
+            subject: "x",
+            text: "hello",
+            clock: FixedClock(),
+            random: ConstantRandom(),
+            limits: exact
+        ).message().bytes().size(),
+        size
+    );
+    test.throws(MimeLimitFailure) {
+        MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test"],
+            subject: "x",
+            text: "hello",
+            clock: FixedClock(),
+            random: ConstantRandom(),
+            limits: MimeLimits(
+                header_bytes: 65536,
+                line_bytes: 998,
+                parts: 1,
+                depth: 0,
+                body_bytes: size - 1
+            )
+        ).message();
+    };
+}
+
+test "part and depth budgets cover the whole alternative tree" {
+    let exact = MimeLimits(
+        header_bytes: 65536,
+        line_bytes: 998,
+        parts: 3,
+        depth: 1,
+        body_bytes: 4096
+    );
+    test.ok(
+        MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test"],
+            subject: "",
+            text: "t",
+            html: "h",
+            clock: FixedClock(),
+            random: ConstantRandom(),
+            limits: exact
+        ).message().bytes().size() > 0
+    );
+    for [
+        MimeLimits(header_bytes: 65536, line_bytes: 998, parts: 2, depth: 1, body_bytes: 4096),
+        MimeLimits(header_bytes: 65536, line_bytes: 998, parts: 3, depth: 0, body_bytes: 4096)
+    ] -> bounds {
+        test.throws(MimeLimitFailure) {
+            MailDraft(
+                from: "a@example.test",
+                to: ["b@example.test"],
+                subject: "",
+                text: "t",
+                html: "h",
+                clock: FixedClock(),
+                random: ConstantRandom(),
+                limits: bounds
+            ).message();
+        };
+    }
+}
+
+test "headers and line bounds are enforced before returning a message" {
+    for [
+        MimeLimits(header_bytes: 2, line_bytes: 998, parts: 10, depth: 2, body_bytes: 4096),
+        MimeLimits(header_bytes: 65536, line_bytes: 10, parts: 10, depth: 2, body_bytes: 4096)
+    ] -> bounds {
+        test.throws(MimeLimitFailure) {
+            MailDraft(
+                from: "a@example.test",
+                to: ["b@example.test"],
+                subject: "",
+                text: "",
+                clock: FixedClock(),
+                random: ConstantRandom(),
+                limits: bounds
+            ).message();
+        };
+    }
+}
+
+test "several individually valid attachments cannot bypass aggregate wire limit" {
+    let data is @byte = (0..400).map() -> index {
+        65.byte();
+    };
+    let bounds = MimeLimits(
+        header_bytes: 65536,
+        line_bytes: 998,
+        parts: 10,
+        depth: 2,
+        body_bytes: 1600
+    );
+    let file = MailAttachment(name: "x", media: "application/octet-stream", bytes: data);
+    test.ok(file.part(bounds).bytes().size() < 1600);
+    test.throws(MimeLimitFailure) {
+        MailDraft(
+            from: "a@example.test",
+            to: ["b@example.test"],
+            subject: "",
+            text: "",
+            attachments: [file, file, file],
+            clock: FixedClock(),
+            random: ConstantRandom(),
+            limits: bounds
+        ).message();
+    };
+}

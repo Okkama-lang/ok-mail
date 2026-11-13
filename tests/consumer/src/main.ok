@@ -1,0 +1,15 @@
+module consumer;
+
+import "pkg/mailcompose/src/compose" take MailDraft;
+import "io/stdout" take Stdout;
+
+main() is int {
+    let message = MailDraft(
+        from: "a@example.test",
+        to: ["b@example.test"],
+        subject: "Installed package",
+        text: "Hello"
+    ).message();
+    Stdout().writeln(message.headers().first("Subject"));
+    0;
+}

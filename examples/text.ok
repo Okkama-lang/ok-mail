@@ -1,0 +1,19 @@
+module mailcompose/examples/text;
+
+import "../src/compose" take MailDraft;
+import "../tests/fixtures" take FixedClock, ConstantRandom;
+import "io/stdout" take Stdout;
+
+main() is int {
+    let message = MailDraft(
+        from: "ada@example.test",
+        to: ["grace@example.test"],
+        subject: "Hello",
+        text: "Hello, Grace!",
+        clock: FixedClock(),
+        random: ConstantRandom()
+    ).message();
+    Stdout().writeln(message.headers().first("Subject"));
+    Stdout().writeln(message.headers().first("Content-Type"));
+    0;
+}

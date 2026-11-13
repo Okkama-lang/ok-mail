@@ -1,0 +1,417 @@
+module mailcompose/compose;
+
+import "mail/message" take MailMessage;
+import "mime/part" take MimePart, MimeLimits, MimeLimitFailure, TextBody, BinaryBody, MultipartBody;
+import "mime/media_type" take MediaType, MimeParameter, MimeParameters;
+import "mime/disposition" take ContentDisposition;
+import "message/header" take MessageHeader, MessageHeaderName, MessageHeaders;
+import "collections/sequence" take Sequencing;
+import "encoding/utf" take Utf8Encoded, Utf8Decoded;
+import "encoding/hex" take HexEncoded;
+import "random/source" take Randomizing, SecureRandom;
+import "time/clock" take Timing, SystemClock, Instant, MonotonicInstant;
+import "time/duration" take Duration;
+
+// MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "Hi",
+// text: "Hello", html: "<p>Hello</p>").message() returns std MailMessage.
+// Inputs are observed on the first successful message() call, then cached.
+// No filesystem or transport effects; an SMTP envelope is the sender's task.
+object MailDraft {
+    has from, subject, text, html is string;
+    has to is Sequencing<string>;
+    has attachments is Sequencing<MailAttachment>;
+    has headers is MessageHeaders;
+    has clock is Timing;
+    has random is Randomizing;
+    has limits is MimeLimits;
+
+    MailDraft(
+        from is string,
+        to is Sequencing<string>,
+        subject is string,
+        text is string,
+        html is string = "",
+        attachments is Sequencing<MailAttachment> = [],
+        headers is MessageHeaders = MessageHeaders(),
+        clock is Timing = SystemClock(),
+        random is Randomizing = SecureRandom(),
+        limits is MimeLimits = MimeLimits()
+    ) {
+        self.from = from;
+        self.to = to;
+        self.subject = subject;
+        self.text = text;
+        self.html = html;
+        self.attachments = attachments;
+        self.headers = headers;
+        self.clock = clock;
+        self.random = random;
+        self.limits = limits;
+    }
+
+    message() is MailMessage {
+        once let composed = self.compose();
+        composed;
+    }
+
+    hidden compose() is MailMessage {
+        let policy = DraftPolicy();
+        policy.address(from);
+        policy.field(subject, false);
+        let count = to.size();
+        confirm count > 0 && count <= 1024
+            else throw InvalidMailDraft.because("recipient count must be in 1..1024");
+        let recipients is @string = (0..count).map() -> index {
+            let address = to.item(index);
+            policy.address(address);
+            address;
+        };
+        policy.headers(headers);
+        let total = attachments.size();
+        confirm total >= 0 && total < limits::Limits::parts
+            else throw MimeLimitFailure.kind("parts");
+        let files is @MimePart = (0..total).map() -> index {
+            attachments.item(index).part(limits);
+        };
+        let checked = DraftRandom(origin: random);
+        let plain = DraftText(origin: text, media: "text/plain", limits: limits).part();
+        let body = if html == "" {
+            plain;
+        }
+        else {
+            let rich = DraftText(origin: html, media: "text/html", limits: limits).part();
+            DraftMultipart(
+                kind: "alternative",
+                parts: [plain, rich],
+                random: checked,
+                limits: limits
+            ).part();
+        };
+        let root = if total == 0 {
+            body;
+        }
+        else {
+            DraftMultipart(kind: "mixed", parts: [body] + files, random: checked, limits: limits).part();
+        };
+        // Reuse std's origination, Unicode Subject, and whole-second Date policy.
+        let original = MailMessage(
+            from: from,
+            to: recipients,
+            subject: subject,
+            text: "",
+            clock: DraftClock(origin: clock),
+            random: checked
+        );
+        let base is @MessageHeader = (0..original.headers().entries().size()).map() -> index {
+            original.headers().entries().item(index);
+        };
+        let envelope is @MessageHeader = base.filter() -> field {
+            !policy.lower(field.name().string()).starts_with("content-");
+        };
+        let content is @MessageHeader = (0..root.headers().entries().size()).map() -> index {
+            root.headers().entries().item(index);
+        };
+        let extra is @MessageHeader = (0..headers.entries().size()).map() -> index {
+            headers.entries().item(index);
+        };
+        let message = MailMessage(
+            root.headers(MessageHeaders(entries: envelope + content + extra), limits)
+        );
+        // Validate the complete tree before exposing a message, including aggregate bounds.
+        message.bytes();
+        message;
+    }
+}
+
+// MailAttachment(name: "report.pdf", media: "application/pdf", bytes: data).
+// The name is display metadata; it is never interpreted as a filesystem path.
+object MailAttachment {
+    has name, media is string;
+    has bytes is @byte;
+
+    MailAttachment(name is string, media is string, bytes is @byte) {
+        self.name = name;
+        self.media = media;
+        self.bytes = bytes;
+    }
+
+    part(limits is MimeLimits = MimeLimits()) is MimePart {
+        confirm name != "" else throw InvalidMailDraft.because("attachment name must not be empty");
+        DraftPolicy().field(name, false);
+        confirm bytes.size() <= limits::Limits::body_bytes
+            else throw MimeLimitFailure.kind("body_bytes");
+        let type = MediaType(media);
+        confirm type::Type::type != "multipart" && type::Type::type != "message"
+            else throw InvalidMailDraft.because(
+                "structured attachment media types are not supported"
+            );
+        let disposition = ContentDisposition(
+            kind: "attachment",
+            parameters: MimeParameters(MimeParameter(name: "filename", value: name))
+        );
+        let fields = MessageHeaders(
+            MessageHeader(name: MessageHeaderName("Content-Type"), value: type.string()),
+            MessageHeader(
+                name: MessageHeaderName("Content-Disposition"),
+                value: disposition.string()
+            ),
+            MessageHeader(name: MessageHeaderName("Content-Transfer-Encoding"), value: "base64")
+        );
+        MimePart(headers: fields, body: BinaryBody(bytes), limits: limits);
+    }
+}
+
+enum InvalidMailDraft is Error = (because(reason is string));
+
+hidden object DraftText {
+    has origin, media is string;
+    has limits is MimeLimits;
+
+    DraftText(:origin, :media, :limits);
+
+    part() is MimePart {
+        confirm Utf8Encoded(origin).bytes().size() <= limits::Limits::body_bytes
+            else throw MimeLimitFailure.kind("body_bytes");
+        MimePart(
+            headers: MessageHeaders(
+                MessageHeader(
+                    name: MessageHeaderName("Content-Type"),
+                    value: media + "; charset=utf-8"
+                ),
+                MessageHeader(name: MessageHeaderName("Content-Transfer-Encoding"), value: "base64")
+            ),
+            body: TextBody(origin: origin, charset: "utf-8"),
+            limits: limits
+        );
+    }
+}
+
+hidden object DraftMultipart {
+    has kind is string;
+    has parts is @MimePart;
+    has random is Randomizing;
+    has limits is MimeLimits;
+
+    DraftMultipart(:kind, :parts, :random, :limits);
+
+    part() is MimePart {
+        // All child wire forms are ASCII (base64 bodies and encoded parameters).
+        // Checking the entire wire also avoids nested boundary prefix collisions.
+        let captured = DraftSnapshots(limits: limits);
+        for parts -> part {
+            captured = captured.following(part.bytes());
+        }
+        let snapshots = captured.strings();
+        for (0..32) -> attempt {
+            let candidate = "=_ok_mail_" + HexEncoded(random.bytes(24)).string();
+            let collision = snapshots.reduce(false) -> found, wire {
+                found || wire.contains(candidate);
+            };
+            if !collision {
+                let type = MediaType(
+                    type: "multipart",
+                    subtype: kind,
+                    parameters: MimeParameters(MimeParameter(name: "boundary", value: candidate))
+                );
+                let fields = MessageHeaders(
+                    MessageHeader(name: MessageHeaderName("Content-Type"), value: type.string())
+                );
+                return MultipartBody(
+                    subtype: kind,
+                    boundary: candidate,
+                    parts: parts,
+                    limits: limits
+                ).part(fields, limits);
+            }
+        }
+        throw InvalidMailDraft.because("multipart boundary candidates exhausted after 32 attempts");
+    }
+}
+
+hidden object DraftRandom does Randomizing {
+    has origin is Randomizing;
+
+    DraftRandom(:origin);
+
+    bytes(size is int) is @byte {
+        let bytes = origin.bytes(size);
+        confirm bytes.size() == size
+            else throw InvalidMailDraft.because("random source returned wrong byte count");
+        bytes;
+    }
+
+    integer(start is int, stop is int) is int {
+        origin.integer(start, stop);
+    }
+
+    float() is float {
+        origin.float();
+    }
+}
+
+hidden object DraftPolicy {
+    DraftPolicy();
+
+    field(value is string, ascii is bool) is void {
+        for value.characters() -> character {
+            let code = character.code();
+            confirm code >= 32 && code != 127 && (!ascii || code < 127)
+                else throw InvalidMailDraft.because(
+                    "control or unsupported character in mail field"
+                );
+        }
+    }
+
+    lower(value is string) is string {
+        let bytes is @byte = Utf8Encoded(value).bytes().map() -> octet {
+            let code = octet.int();
+            if code >= 65 && code <= 90 {
+                (code + 32).byte();
+            }
+            else {
+                octet;
+            };
+        };
+        Utf8Decoded(bytes).string();
+    }
+
+    address(value is string) is void {
+        self.field(value, true);
+        let pieces = value.split("<");
+        confirm pieces.size() == 1 || pieces.size() == 2
+            else throw InvalidMailDraft.because("one mailbox required per address");
+        let mailbox = if pieces.size() == 2 {
+            confirm pieces[0] != "" && pieces[1].ends_with(">")
+                else throw InvalidMailDraft.because("invalid display mailbox");
+            for pieces[0].characters() -> character {
+                let code = character.code();
+                confirm (code >= 65 && code <= 90)
+                    || (code >= 97 && code <= 122)
+                    || (code >= 48 && code <= 57)
+                    || code == 32
+                    || code == 45
+                    || code == 46
+                    else throw InvalidMailDraft.because("display name requires simple ASCII words");
+            }
+            pieces[1].slice(0, pieces[1].length() - 1);
+        }
+        else {
+            value;
+        };
+        let halves = mailbox.split("@");
+        confirm halves.size() == 2 && halves[0] != "" && halves[1] != ""
+            else throw InvalidMailDraft.because("address requires local part and domain");
+        let local = halves[0];
+        confirm !local.starts_with(".") && !local.ends_with(".") && !local.contains("..")
+            else throw InvalidMailDraft.because("invalid dot-atom local part");
+        for local.characters() -> character {
+            let code = character.code();
+            confirm (code >= 65 && code <= 90)
+                || (code >= 97 && code <= 122)
+                || (code >= 48 && code <= 57)
+                || "!#$%&'*+-/=?^_`{|}~.".characters().reduce(false) -> found, allowed {
+                    found || allowed == character;
+                }
+                else throw InvalidMailDraft.because("only ASCII dot-atom local parts are supported");
+        }
+        for halves[1].split(".") -> label {
+            confirm label != "" && !label.starts_with("-") && !label.ends_with("-")
+                else throw InvalidMailDraft.because("invalid domain label");
+            for label.characters() -> character {
+                let code = character.code();
+                confirm (code >= 65 && code <= 90)
+                    || (code >= 97 && code <= 122)
+                    || (code >= 48 && code <= 57)
+                    || code == 45
+                    else throw InvalidMailDraft.because("only ASCII domain labels are supported");
+            }
+        }
+    }
+
+    headers(fields is MessageHeaders) is void {
+        for fields.entries() -> field {
+            let key = self.lower(field.name().string());
+            confirm key != "from"
+                && key != "to"
+                && key != "subject"
+                && key != "date"
+                && key != "message-id"
+                && key != "mime-version"
+                && key != "bcc"
+                && key != "cc"
+                && !key.starts_with("content-")
+                && !key.starts_with("resent-")
+                else throw InvalidMailDraft.because("reserved extra header: " + key);
+            self.field(field.value(), true);
+            if key == "reply-to" || key == "sender" || key == "in-reply-to" || key == "references" {
+                confirm fields.values(field.name()).size() == 1
+                    else throw InvalidMailDraft.because("duplicate singleton header: " + key);
+            }
+            if key == "reply-to" || key == "sender" {
+                self.address(field.value());
+            }
+        }
+    }
+}
+
+test "attachment produces a base64 MIME part" {
+    let part = MailAttachment(name: "empty.txt", media: "text/plain", bytes: []).part();
+    test.is(part.headers().first("Content-Transfer-Encoding"), "base64");
+    test.is(part.body().bytes().size(), 0);
+}
+
+test "draft rejects missing recipients before composition" {
+    test.throws(InvalidMailDraft) {
+        MailDraft(from: "a@example.test", to: [], subject: "x", text: "").message();
+    };
+}
+
+hidden object DraftSnapshots {
+    has limits is MimeLimits;
+    has observed is int;
+    has snapshots is @string;
+
+    DraftSnapshots(limits is MimeLimits) {
+        self.limits = limits;
+        observed = 0;
+        snapshots = [];
+    }
+
+    following(wire is @byte) is ^DraftSnapshots {
+        confirm wire.size() <= limits::Limits::body_bytes - observed
+            else throw MimeLimitFailure.kind("body_bytes");
+        ^observed = observed + wire.size();
+        ^snapshots = snapshots + [Utf8Decoded(wire).string()];
+    }
+
+    strings() is @string {
+        snapshots;
+    }
+}
+
+// Compatibility with std 0.5.4, whose MailMessage requires whole seconds (#518).
+hidden object DraftClock does Timing {
+    has origin is Timing;
+
+    DraftClock(:origin);
+
+    instant() is Instant {
+        let seconds = origin.instant().unix_duration()::Span::seconds;
+        let truncated = seconds.int();
+        let whole = if seconds < truncated.rat() {
+            truncated - 1;
+        }
+        else {
+            truncated;
+        };
+        Instant(Duration(seconds: whole));
+    }
+
+    monotonic_instant() is MonotonicInstant {
+        origin.monotonic_instant();
+    }
+
+    async wait(duration is Duration) is void {
+        await origin.wait(duration);
+    }
+}
