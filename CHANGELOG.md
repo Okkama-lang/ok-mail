@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- License: MIT OR Apache-2.0 at your option (was GPL-3.0).
+
 ## [0.1.0] — 2026-11-13
 
 ### Added
