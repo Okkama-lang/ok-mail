@@ -404,7 +404,7 @@ hidden object DraftClock does Timing {
         else {
             truncated;
         };
-        Instant(Duration(seconds: whole));
+        Instant(Duration(seconds: whole.rat()));
     }
 
     monotonic_instant() is MonotonicInstant {
@@ -414,4 +414,15 @@ hidden object DraftClock does Timing {
     async wait(duration is Duration) is void {
         await origin.wait(duration);
     }
+}
+
+test "draft clock floors to a whole-second Duration" {
+    let system = SystemClock();
+    let before = system.instant().unix_duration()::Span::seconds;
+    let floored = DraftClock(origin: system).instant().unix_duration();
+    let after = system.instant().unix_duration()::Span::seconds;
+    test.is(floored::Span::seconds.denominator(), 1);
+    test.is(floored.nanoseconds() % 1000000000, 0);
+    test.ok(floored::Span::seconds <= after);
+    test.ok(floored::Span::seconds > before - 1.rat());
 }
