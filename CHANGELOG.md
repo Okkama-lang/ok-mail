@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Builds again on Okkama 0.6.4 and later (checked on 0.7.3 and 0.7.4). Since
+  0.6.4 (#1018) std has one constructor, `Duration(seconds is rat)`, and no
+  `DurationUnit`; the whole-second clock passed an `int`
+  (`compose.ok:407`, "argument \"seconds\" must be rat, got int") and the test
+  fixtures used `DurationUnit`. Both now pass `rat` seconds, the same idiom
+  std's `MailMessage` uses (`Duration(seconds: whole.rat())`).
+- Regression test: the draft clock's Duration is whole seconds and floors the
+  origin clock.
+
 ## [0.1.0] — 2026-11-13
 
 ### Added
