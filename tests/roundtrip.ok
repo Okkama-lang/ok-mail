@@ -210,8 +210,10 @@ test "boundary collision retries and then succeeds" {
 }
 
 test "default system clock and secure random produce valid mail" {
-    let first = MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "", text: "").message();
-    let second = MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "", text: "").message();
+    let first = MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "", text: "")
+        .message();
+    let second = MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "", text: "")
+        .message();
     test.ok(first.headers().first("Date").ends_with(" +0000"));
     test.ok(first.headers().first("Message-ID") != second.headers().first("Message-ID"));
     test.is(ParsedMail(first.bytes()).message().body().bytes().size(), 0);
@@ -219,7 +221,8 @@ test "default system clock and secure random produce valid mail" {
 
 test "ASCII filenames quote and escape without becoming paths" {
     for ["a b.txt", "a\"b.txt", "../report.txt"] -> name {
-        let part = MailAttachment(name: name, media: "application/octet-stream", bytes: [42.byte()]).part();
+        let part = MailAttachment(name: name, media: "application/octet-stream", bytes: [42.byte()])
+            .part();
         test.is(
             MimeContent(ParsedMime(part.bytes()).part()).disposition().parameters().first(
                 "filename"

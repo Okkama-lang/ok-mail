@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- CI on the released Okkama 0.7.5: format, lint, type check, tests, examples and a clean Blade consumer
+  (`scripts/check.sh`).
+
 ### Changed
 
 - License: MIT OR Apache-2.0 at your option (was GPL-3.0).
