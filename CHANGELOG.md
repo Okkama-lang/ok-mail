@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- License: MIT OR Apache-2.0 at your option (was GPL-3.0).
+
 ### Fixed
 
 - Builds again on Okkama 0.6.4 and later (checked on 0.7.3 and 0.7.4). Since
