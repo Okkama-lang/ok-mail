@@ -12,6 +12,9 @@ import "random/source" take Randomizing, SecureRandom;
 import "time/clock" take Timing, SystemClock, Instant, MonotonicInstant;
 import "time/duration" take Duration;
 
+// Mail composition: a draft (sender, recipients, subject, text and HTML,
+// attachments) into std's MailMessage, with no file or transport effects.
+
 // MailDraft(from: "a@example.test", to: ["b@example.test"], subject: "Hi",
 // text: "Hello", html: "<p>Hello</p>").message() returns std MailMessage.
 // Inputs are observed on the first successful message() call, then cached.
@@ -25,6 +28,8 @@ object MailDraft {
     has random is Randomizing;
     has limits is MimeLimits;
 
+    // A draft from from to to with subject and text; html, attachments,
+    // headers, the clock, the randomness and the MIME limits are optional.
     MailDraft(
         from is string,
         to is Sequencing<string>,
@@ -49,6 +54,7 @@ object MailDraft {
         self.limits = limits;
     }
 
+    // The composed message, built once on the first call.
     message() is MailMessage {
         once let composed = self.compose();
         composed;
@@ -91,7 +97,8 @@ object MailDraft {
             body;
         }
         else {
-            DraftMultipart(kind: "mixed", parts: [body] + files, random: checked, limits: limits).part();
+            DraftMultipart(kind: "mixed", parts: [body] + files, random: checked, limits: limits)
+                .part();
         };
         // Reuse std's origination, Unicode Subject, and whole-second Date policy.
         let original = MailMessage(
@@ -129,12 +136,14 @@ object MailAttachment {
     has name, media is string;
     has bytes is @byte;
 
+    // bytes of type media, shown as name.
     MailAttachment(name is string, media is string, bytes is @byte) {
         self.name = name;
         self.media = media;
         self.bytes = bytes;
     }
 
+    // The attachment as a base64 MIME part within limits.
     part(limits is MimeLimits = MimeLimits()) is MimePart {
         confirm name != "" else throw InvalidMailDraft.because("attachment name must not be empty");
         DraftPolicy().field(name, false);
@@ -161,7 +170,11 @@ object MailAttachment {
     }
 }
 
-enum InvalidMailDraft is Error = (because(reason is string));
+// A draft that cannot be composed, and why.
+enum InvalidMailDraft is Error = (
+    // What is wrong with the draft.
+    because(reason is string)
+);
 
 hidden object DraftText {
     has origin, media is string;
@@ -312,7 +325,9 @@ hidden object DraftPolicy {
                 || "!#$%&'*+-/=?^_`{|}~.".characters().reduce(false) -> found, allowed {
                     found || allowed == character;
                 }
-                else throw InvalidMailDraft.because("only ASCII dot-atom local parts are supported");
+                else throw InvalidMailDraft.because(
+                    "only ASCII dot-atom local parts are supported"
+                );
         }
         for halves[1].split(".") -> label {
             confirm label != "" && !label.starts_with("-") && !label.ends_with("-")
@@ -404,7 +419,7 @@ hidden object DraftClock does Timing {
         else {
             truncated;
         };
-        Instant(Duration(seconds: whole));
+        Instant(Duration(seconds: whole.rat()));
     }
 
     monotonic_instant() is MonotonicInstant {
@@ -414,4 +429,15 @@ hidden object DraftClock does Timing {
     async wait(duration is Duration) is void {
         await origin.wait(duration);
     }
+}
+
+test "draft clock floors to a whole-second Duration" {
+    let system = SystemClock();
+    let before = system.instant().unix_duration()::Span::seconds;
+    let floored = DraftClock(origin: system).instant().unix_duration();
+    let after = system.instant().unix_duration()::Span::seconds;
+    test.is(floored::Span::seconds.denominator(), 1);
+    test.is(floored.nanoseconds() % 1000000000, 0);
+    test.ok(floored::Span::seconds <= after);
+    test.ok(floored::Span::seconds > before - 1.rat());
 }

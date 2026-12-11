@@ -1,7 +1,7 @@
 module mailcompose/tests/fixtures;
 
 import "time/clock" take Timing, Instant, MonotonicInstant;
-import "time/duration" take Duration, DurationUnit;
+import "time/duration" take Duration;
 import "random/source" take Randomizing;
 import "async/atomic" take Atomic;
 import "collections/sequence" take Sequencing;
@@ -18,11 +18,11 @@ object FixedClock does Timing {
 
     instant() is Instant {
         calls.replace(calls.value() + 1);
-        Instant(Duration(seconds, DurationUnit.second));
+        Instant(Duration(seconds: seconds));
     }
 
     monotonic_instant() is MonotonicInstant {
-        MonotonicInstant(Duration(seconds: 0));
+        MonotonicInstant(Duration(seconds: 0.rat()));
     }
 
     async wait(duration is Duration) is void {}

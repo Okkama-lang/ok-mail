@@ -5,7 +5,6 @@ import "fixtures" take FixedClock, ConstantRandom, FailedRandom, ShortRandom, Pr
 import "message/header" take MessageHeaders, MessageHeader, MessageHeaderName, InvalidMessageHeader;
 import "mime/media_type" take InvalidMediaType;
 import "encoding/utf" take Utf8Decoded;
-import "random/source" take PcgRandom;
 
 test "address and subject injection is rejected" {
     for [
@@ -29,7 +28,8 @@ test "address and subject injection is rejected" {
     }
     for ["x\r\nBcc: z", "x\n", Utf8Decoded([0.byte()]).string()] -> value {
         test.throws(InvalidMailDraft) {
-            MailDraft(from: "a@example.test", to: ["b@example.test"], subject: value, text: "").message();
+            MailDraft(from: "a@example.test", to: ["b@example.test"], subject: value, text: "")
+                .message();
         };
         test.throws(InvalidMailDraft) {
             MailAttachment(name: value, media: "application/octet-stream", bytes: []).part();
