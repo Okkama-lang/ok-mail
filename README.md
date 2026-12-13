@@ -12,7 +12,7 @@ Requires Okkama and Blade **0.5.4** or later. Compatibility is verified against
 blade add mailcompose https://github.com/Okkama-lang/ok-mail 0.1.0
 ```
 
-```okkama
+```typescript
 import "pkg/mailcompose/src/compose" take MailDraft, MailAttachment;
 
 let message = MailDraft(
